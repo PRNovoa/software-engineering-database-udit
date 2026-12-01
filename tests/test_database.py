@@ -231,3 +231,12 @@ def test_start_db_closes_file_when_compaction_fails(tmp_path):
         assert db.closed
     finally:
         db.close()
+
+def test_start_db_rejects_malformed_line(tmp_path):
+    db_path = tmp_path / "test_database.txt"
+
+    for bad_line in ("n\n", "garbage\n", ":value\n"):
+        db_path.write_text(bad_line, encoding="utf-8")
+
+        with pytest.raises(DatabaseError, match="malformed line"):
+            start_db(str(db_path))
