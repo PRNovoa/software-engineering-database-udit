@@ -320,6 +320,7 @@ def test_database_closes_file_when_compaction_fails(tmp_path):
         db.close()
 
 def test_database_rejects_malformed_line(tmp_path):
+    """Database() raises DatabaseError when the file contains a malformed line."""
     db_path = tmp_path / "test_database.txt"
 
     for bad_line in ("\n", "n\n", "garbage\n", ":value\n"):
