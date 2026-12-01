@@ -1,18 +1,19 @@
 import os
+import tempfile
 from unittest.mock import Mock, call, patch
 
 import pytest
 
-from src.database import close_db, compact_db, create_cache, db_sync, open_db, start_db
+from src.database import Database
+from src.entries import create_entry, read_entry
 from src.exceptions import CompactionError, DatabaseError
-from src.entries import create_entry
 
 
 def test_open_db_accepts_path(tmp_path):
     """open_db() accepts a filesystem path and writes to that file."""
     db_path = tmp_path / "test_database.txt"
 
-    with open_db(db_path, "w") as db:
+    with Database.open_db(db_path, "w") as db:
         db.write("name:pablo\n")
 
     assert db_path.read_text(encoding="utf-8") == "name:pablo\n"
@@ -27,28 +28,26 @@ def test_open_db_accepts_file_descriptor(tmp_path):
         0o600,
     )
 
-    with open_db(file_descriptor, "w") as db:
+    with Database.open_db(file_descriptor, "w") as db:
         db.write("name:pablo\n")
 
     assert db_path.read_text(encoding="utf-8") == "name:pablo\n"
 
 def compact(tmp_path, content):
-    """Write raw content to the db file, compact it and return the path."""
+    """Write raw content to the db file, start the database (which compacts it) and return the path."""
     db_path = tmp_path / "test_database.tmp"
     db_path.write_text(content, encoding="utf-8")
-    db = open_db(str(db_path))
-    try:
-        compact_db(db)
-    finally:
-        close_db(db)
+    with Database(str(db_path)):
+        pass
     return db_path
 
 
-COMPACTION_TESTS = [ 
+COMPACTION_TESTS = [
     pytest.param("name:pablo\nname:gonzalo\nname:ivan\nname:carlos\n", "name:carlos\n", id="keeps last value"),
     pytest.param("name:pablo\nname:tombstoned\n", "", id="removes deleted key"),
     pytest.param("name:pablo\nname:tombstoned\nname:gonzalo\n", "name:gonzalo\n", id="keeps recreated key"),
     pytest.param("a:1\nb:2\nc:3\nb:tombstoned\n", "a:1\nc:3\n", id="keeps untouched keys in order"),
+    pytest.param("name:pablo\nage:30\nname:gonzalo\n", "name:gonzalo\nage:30\n", id="keeps keys in first write order"),
     pytest.param("", "", id="empty file"),
     pytest.param("name:pablo\nname:gonzalo", "name:pablo\n", id="ignores incomplete final record"),
 ]
@@ -60,44 +59,119 @@ def test_compact(tmp_path, content, expected):
     assert db_path.read_text(encoding="utf-8") == expected
 
 
+def test_compact_db_on_open_database(tmp_path):
+    """compact_db() can be called on an open database and closes its file, like before."""
+    db_path = tmp_path / "test_database.txt"
+    db = Database(db_path)
+    create_entry("name", "pablo", db)
+    create_entry("name", "gonzalo", db)
+
+    db.compact_db()
+
+    assert db.file.closed
+    assert db_path.read_text(encoding="utf-8") == "name:gonzalo\n"
+
+
 def test_compact_removes_tmp_file(tmp_path):
     """The randomized temporary file does not stay behind after compacting."""
     db_path = compact(tmp_path, "name:pablo\nname:gonzalo\n")
     assert list(tmp_path.glob(f"{db_path.name}.*.tmp")) == []
 
 
-def test_start_db_cache_matches_file(tmp_path):
-    """start_db() returns a usable file and preserves entries after restarting."""
+def test_database_cache_matches_file(tmp_path):
+    """Database() opens a usable file and preserves entries after restarting."""
     db_path = tmp_path / "test_database.txt"
     db_path.write_text("a:1\nb:2\na:3\nc:tombstoned\n", encoding="utf-8")
-    db, cache = start_db(str(db_path))
+    db = Database(str(db_path))
     try:
-        assert not db.closed
+        assert not db.file.closed
         lines = db_path.read_text(encoding="utf-8").splitlines()
-        assert cache == dict(line.split(":", 1) for line in lines)
-        assert cache == {"b": "2", "a": "3"}
-        create_entry("d", "4", db, cache)
+        assert db.cache == dict(line.split(":", 1) for line in lines)
+        assert db.cache == {"b": "2", "a": "3"}
+        create_entry("d", "4", db)
     finally:
-        close_db(db)
+        db.close_db()
 
-    db, cache = start_db(str(db_path))
+    db = Database(str(db_path))
     try:
-        assert not db.closed
+        assert not db.file.closed
         lines = db_path.read_text(encoding="utf-8").splitlines()
-        assert cache == dict(line.split(":", 1) for line in lines)
-        assert cache == {"b": "2", "a": "3", "d": "4"}
+        assert db.cache == dict(line.split(":", 1) for line in lines)
+        assert db.cache == {"b": "2", "a": "3", "d": "4"}
     finally:
-        close_db(db)
+        db.close_db()
+
+
+def test_database_creates_missing_file(tmp_path):
+    """Database() creates the file if it does not exist and starts with an empty cache."""
+    db_path = tmp_path / "test_database.txt"
+
+    with Database(db_path) as db:
+        assert db.cache == {}
+
+    assert db_path.read_text(encoding="utf-8") == ""
+
+
+def test_database_with_block_closes_file(tmp_path):
+    """with Database(path) as db gives back the database and closes the file when leaving the block."""
+    database = Database(tmp_path / "test_database.txt")
+
+    with database as db:
+        assert db is database
+        assert not db.file.closed
+
+    assert db.file.closed
+
+
+def test_database_with_block_closes_file_on_exception(tmp_path):
+    """The file is closed when an exception leaves the with block, and the exception reaches the caller."""
+    error = RuntimeError("something failed")
+    db = Database(tmp_path / "test_database.txt")
+
+    with pytest.raises(RuntimeError) as exc_info:
+        with db:
+            raise error
+
+    assert exc_info.value is error
+    assert db.file.closed
+
+
+def test_database_close_twice_is_harmless(tmp_path):
+    """Closing an already closed database does nothing."""
+    with Database(tmp_path / "test_database.txt") as db:
+        db.close_db()
+        db.close_db()
+
+    db.close_db()
+    assert db.file.closed
+
+
+def test_database_instances_are_independent(tmp_path):
+    """Each Database instance manages its own file and cache."""
+    first_path = tmp_path / "first.txt"
+    second_path = tmp_path / "second.txt"
+
+    with Database(first_path) as first, Database(second_path) as second:
+        create_entry("name", "pablo", first)
+        create_entry("name", "gonzalo", second)
+
+        assert first.file is not second.file
+        assert first.cache is not second.cache
+        assert read_entry("name", first) == "pablo"
+        assert read_entry("name", second) == "gonzalo"
+
+    assert first_path.read_text(encoding="utf-8") == "name:pablo\n"
+    assert second_path.read_text(encoding="utf-8") == "name:gonzalo\n"
 
 
 def test_db_sync_flushes_and_syncs(tmp_path):
     """db_sync() flushes pending writes to the file and calls os.fsync() on it."""
     db_path = tmp_path / "test_database.txt"
 
-    with open_db(db_path) as db:
+    with Database.open_db(db_path) as db:
         db.write("name:pablo\n")
         with patch("src.database.os.fsync", wraps=os.fsync) as sync:
-            db_sync(db)
+            Database.db_sync(db)
 
             sync.assert_called_once_with(db.fileno())
             assert db_path.read_text(encoding="utf-8") == "name:pablo\n"
@@ -109,90 +183,103 @@ def test_failed_compaction_preserves_database(tmp_path):
     original = "name:pablo\nname:new\nage:30\nage:tombstoned\n"
     db_path.write_text(original, encoding="utf-8")
 
-    with open_db(db_path) as db:
-        with patch("src.database.os.fsync", side_effect=OSError("sync failed")):
-            with pytest.raises(OSError, match="sync failed"):
-                compact_db(db)
+    with patch("src.database.os.fsync", side_effect=OSError("sync failed")):
+        with pytest.raises(OSError, match="sync failed"):
+            Database(db_path)
 
     assert db_path.read_text(encoding="utf-8") == original
     assert list(tmp_path.glob("test_database.tmp.*.tmp")) == []
 
-def test_compact_raises_when_all_tmp_names_collide(tmp_path, monkeypatch):
-    """If all 10 temporary file names collide, compaction raises CompactionError
+def test_compact_raises_when_no_tmp_name_is_available(tmp_path):
+    """If tempfile cannot find a free temporary file name, compaction raises CompactionError
     and the original database file is left unchanged.
     """
     content = "name:pablo\nname:gonzalo\nother:tombstoned\n"
     db_path = tmp_path / "test_database.tmp"
     db_path.write_text(content, encoding="utf-8")
+    error = FileExistsError("No usable temporary file name found")
 
-    fixed_bytes = b"\x00" * 8
-    colliding_tmp = tmp_path / f"{db_path.name}.{fixed_bytes.hex()}.tmp"
-    colliding_tmp.write_text("", encoding="utf-8")
-
-    attempts = []
-
-    def fake_urandom(n):
-        attempts.append(n)
-        return fixed_bytes
-
-    monkeypatch.setattr(os, "urandom", fake_urandom)
-
-    db = open_db(str(db_path))
-    try:
+    with patch("src.database.tempfile.mkstemp", side_effect=error):
         with pytest.raises(CompactionError) as exc_info:
-            compact_db(db)
-    finally:
-        close_db(db)
+            Database(str(db_path))
 
     assert isinstance(exc_info.value, DatabaseError)
-    assert len(attempts) == 10
+    assert exc_info.value.__cause__ is error
     assert db_path.read_text(encoding="utf-8") == content
-    assert colliding_tmp.exists()
+    assert list(tmp_path.glob("test_database.tmp.*.tmp")) == []
 
 
-def test_close_db_flushes_then_syncs_then_closes(monkeypatch):
+def test_compact_creates_tmp_file_next_to_database(tmp_path):
+    """The temporary file is created with tempfile in the database's directory, so os.replace() stays on the same filesystem."""
+    db_path = tmp_path / "test_database.txt"
+    db_path.write_text("name:pablo\nname:gonzalo\n", encoding="utf-8")
+
+    with patch("src.database.tempfile.mkstemp", wraps=tempfile.mkstemp) as mkstemp:
+        with Database(db_path):
+            pass
+
+    mkstemp.assert_called_once_with(
+        prefix="test_database.txt.",
+        suffix=".tmp",
+        dir=str(tmp_path),
+    )
+    assert db_path.read_text(encoding="utf-8") == "name:gonzalo\n"
+
+
+def database_with_mock_file(tmp_path, file: Mock) -> Database:
+    """Start a real database, then swap its file for a Mock to check how close_db() uses it."""
+    db = Database(tmp_path / "test_database.txt")
+    db.file.close()
+    db.file = file
+    return db
+
+
+def test_close_db_flushes_then_syncs_then_closes(tmp_path, monkeypatch):
     """close_db() flushes, then fsyncs and finally closes the file."""
-    db = Mock(closed=False)
-    monkeypatch.setattr(os, "fsync", db.fsync)
+    file = Mock(closed=False)
+    db = database_with_mock_file(tmp_path, file)
+    monkeypatch.setattr(os, "fsync", file.fsync)
 
-    close_db(db)
+    db.close_db()
 
-    assert db.mock_calls == [
+    assert file.mock_calls == [
         call.flush(),
         call.fileno(),
-        call.fsync(db.fileno.return_value),
+        call.fsync(file.fileno.return_value),
         call.close(),
     ]
 
-def test_close_db_closes_when_flush_fails(monkeypatch):
+def test_close_db_closes_when_flush_fails(tmp_path, monkeypatch):
     """If flush() fails, the error reaches the caller and the file is still closed."""
-    db = Mock(closed=False)
-    db.flush.side_effect = OSError("flush failed")
-    monkeypatch.setattr(os, "fsync", db.fsync)
+    file = Mock(closed=False)
+    file.flush.side_effect = OSError("flush failed")
+    db = database_with_mock_file(tmp_path, file)
+    monkeypatch.setattr(os, "fsync", file.fsync)
 
     with pytest.raises(OSError, match="flush failed"):
-        close_db(db)
+        db.close_db()
 
-    db.fsync.assert_not_called()
-    db.close.assert_called_once()
+    file.fsync.assert_not_called()
+    file.close.assert_called_once()
 
-def test_close_db_closes_when_fsync_fails(monkeypatch):
+def test_close_db_closes_when_fsync_fails(tmp_path, monkeypatch):
     """If os.fsync() fails, the error reaches the caller and the file is still closed."""
-    db = Mock(closed=False)
-    db.fsync.side_effect = OSError("fsync failed")
-    monkeypatch.setattr(os, "fsync", db.fsync)
+    file = Mock(closed=False)
+    file.fsync.side_effect = OSError("fsync failed")
+    db = database_with_mock_file(tmp_path, file)
+    monkeypatch.setattr(os, "fsync", file.fsync)
 
     with pytest.raises(OSError, match="fsync failed"):
-        close_db(db)
+        db.close_db()
 
-    db.close.assert_called_once()
+    file.close.assert_called_once()
 
 def test_open_db_preserves_contents_and_appends(tmp_path):
     """open_db() preserves existing contents and appends new data."""
     db_path = tmp_path / "test_database.txt"
     db_path.write_text("name:pablo\n", encoding="utf-8")
 
-    with open_db(db_path) as db:
+    with Database.open_db(db_path) as db:
         db.write("city:Madrid\n")
         db.seek(0)
         db.write("age:25\n")
@@ -205,27 +292,27 @@ def test_create_cache_rewinds_and_preserves_values(tmp_path):
     db_path = tmp_path / "test_database.txt"
     db_path.write_text("empty:\nciudad:Aragón\n", encoding="utf-8")
 
-    with open_db(db_path) as db:
-        db.seek(0)
-        db.readline()
-        cache = create_cache(db)
+    with Database(db_path) as db:
+        db.file.seek(0)
+        db.file.readline()
+        cache = db.create_cache()
 
     assert cache == {"empty": "", "ciudad": "Aragón"}
 
-def test_start_db_closes_file_when_compaction_fails(tmp_path):
-    """start_db() closes the file and propagates compaction errors."""
+def test_database_closes_file_when_compaction_fails(tmp_path):
+    """Database() closes the file and propagates compaction errors."""
     db_path = tmp_path / "test_database.txt"
     db_path.write_text("name:pablo\n", encoding="utf-8")
-    db = open_db(db_path)
+    db = Database.open_db(db_path)
     error = OSError("compaction failed")
 
     try:
         with (
-            patch("src.database.open_db", return_value=db),
-            patch("src.database.compact_db", side_effect=error),
+            patch.object(Database, "open_db", return_value=db),
+            patch.object(Database, "compact_db", side_effect=error),
             pytest.raises(OSError) as exc_info,
         ):
-            start_db(str(db_path))
+            Database(str(db_path))
 
         assert exc_info.value is error
         assert db.closed
