@@ -11,22 +11,40 @@ Python.
 
 | | |
 |---|---|
-| **Python** | `>=3.14,<3.16` |
+| **Python** | `>=3.11,<3.16` (3.11–3.15) |
 | **Runtime dependencies** | No dependencies beyond the Python standard library |
 | **Development dependencies** | `pytest>=8.0` |
 | **Build dependencies** | `setuptools>=61.0` |
 
 ## Setup
 
+Use the latest patch release of Python 3.11, 3.12, 3.13, 3.14 or 3.15.
+These are the [currently supported stable versions](https://devguide.python.org/versions/).
+Check your installed version with `python3 --version`, or `py --list` on Windows.
+If it is outside this range, [install a supported version](https://www.python.org/downloads/)
+before creating the virtual environment.
+
 ```sh
 git clone https://github.com/PRNovoa/software-engineering-database-udit.git
 cd software-engineering-database-udit
-python3 -m venv .venv
+```
+
+The commands below use Python 3.15. Replace `3.15` with your installed supported
+version, for example `3.13`.
+
+On Linux/macOS:
+
+```sh
+python3.15 -m venv .venv
 source .venv/bin/activate
 ```
 
-> [!TIP]
-> On Windows, activate with `.venv\Scripts\activate` instead.
+On Windows (Command Prompt):
+
+```bat
+py -3.15 -m venv .venv
+.venv\Scripts\activate
+```
 
 Install the project and its development dependencies, including `pytest`, in
 editable mode:
