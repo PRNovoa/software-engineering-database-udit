@@ -71,7 +71,7 @@ class Database:
     def compact_db(self) -> None:
         """ Compact the database file by removing tombstoned entries. """
         temp_path: str = ""
-        temp_fd = None
+        temp_fd: int | None = None
 
         self.file.seek(0)
         lines = self.file.readlines()
@@ -85,8 +85,8 @@ class Database:
                 suffix=".tmp",
                 dir=os.path.dirname(os.path.abspath(self.file.name)),
             )
-        except FileExistsError as error:
-            raise CompactionError("Failed to create a temporary file for compaction.") from error
+        except OSError as error:
+            raise CompactionError(f"Failed to create a temporary file for compaction: {error}") from error
 
         try:
             with self.open_db(temp_fd, "w") as db_temp:
