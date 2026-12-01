@@ -11,15 +11,15 @@ Python.
 
 | | |
 |---|---|
-| **Python** | `>=3.11,<3.16` (3.11–3.15) |
+| **Python** | `>=3.12,<3.16` (3.12–3.15) |
 | **Runtime dependencies** | No dependencies beyond the Python standard library |
 | **Development dependencies** | `pytest>=8.0` |
 | **Build dependencies** | `setuptools>=61.0` |
 
 ## Setup
 
-Use the latest patch release of Python 3.11, 3.12, 3.13, 3.14 or 3.15.
-These are the [currently supported stable versions](https://devguide.python.org/versions/).
+Use the latest patch release of Python 3.12, 3.13, 3.14 or 3.15.
+These versions have [upstream support](https://devguide.python.org/versions/).
 Check your installed version with `python3 --version`, or `py --list` on Windows.
 If it is outside this range, [install a supported version](https://www.python.org/downloads/)
 before creating the virtual environment.
