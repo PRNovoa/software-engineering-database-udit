@@ -46,6 +46,13 @@ with Database("database.txt") as db:
 > [!NOTE]
 > `open_db()` opens the file in `a+` mode, so if it doesn't exist it gets created instead of raising.
 
+The class is typed with two helpers from Python's `typing` module (#87):
+
+| Type | Where | Why |
+|---|---|---|
+| `IO[str]` | `db.file` and the return of `open_db()` | It's the type of a file opened in text mode, so the type says the database file holds text, not bytes. |
+| `Self` | The return of `__enter__()` | `with Database(...) as db` gives back the same object, so `db` keeps the `Database` type. We don't have to write the class name inside its own body. |
+
 > [!IMPORTANT]
 > Leaving the `with` block closes the file, even if an exception was raised inside it. The exception still reaches the caller. If the database is created without `with`, call `db.close_db()` when done.
 
