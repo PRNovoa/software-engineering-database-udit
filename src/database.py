@@ -63,9 +63,6 @@ def compact_db(db) -> None:
     if lines and not lines[-1].endswith("\n"):
         lines.pop()
 
-    if lines and not lines[-1].endswith("\n"):
-        lines.pop()
-
     for i in range(10):
             attempt = f"{db.name}.{os.urandom(8).hex()}.tmp"
             try:
