@@ -1,4 +1,5 @@
 import os
+import tempfile
 
 from src.exceptions import CompactionError
 
@@ -48,7 +49,7 @@ def compact_db(db) -> None:
     """ Compact the database file by removing tombstoned entries. """
     temp_cache = {}
     temp_path: str = ""
-    temp_fd = None
+    temp_fd: int | None = None
 
     db.seek(0)
     lines = db.readlines()
@@ -59,23 +60,11 @@ def compact_db(db) -> None:
     if lines and not lines[-1].endswith("\n"):
         lines.pop()
 
-    for i in range(10):
-            attempt = f"{db.name}.{os.urandom(8).hex()}.tmp"
-            try:
-                temp_fd = os.open(
-                    attempt,
-                    os.O_CREAT | os.O_EXCL | os.O_WRONLY,
-                    0o600,
-                )
-                temp_path = attempt
-                break
-
-            except FileExistsError:
-                pass
-
-    if temp_fd is None:
-        raise CompactionError("Failed to create a temporary file for compaction after 10 attempts.")
-
+    try: 
+        temp_fd, temp_path = tempfile.mkstemp(dir=os.path.dirname(db.name),prefix=f"{os.path.basename(db.name)}.", suffix=".tmp")
+    except OSError as error:
+        raise CompactionError(f"Failed to create a temporary file for compaction: {error}") from error
+    
     try:
         with open_db(temp_fd, "w") as db_temp:
             temp_fd = None

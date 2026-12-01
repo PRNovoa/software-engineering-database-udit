@@ -2,6 +2,7 @@ import os
 from unittest.mock import Mock, call, patch
 
 import pytest
+import tempfile
 
 from src.database import close_db, compact_db, create_cache, db_sync, open_db, start_db
 from src.exceptions import CompactionError, DatabaseError
@@ -117,37 +118,34 @@ def test_failed_compaction_preserves_database(tmp_path):
     assert db_path.read_text(encoding="utf-8") == original
     assert list(tmp_path.glob("test_database.tmp.*.tmp")) == []
 
-def test_compact_raises_when_all_tmp_names_collide(tmp_path, monkeypatch):
-    """If all 10 temporary file names collide, compaction raises CompactionError
+def test_compact_creates_tmp_file_next_to_database(tmp_path):
+    """compact_db() uses tempfile.mkstemp in the database's own directory."""
+    db_path = tmp_path / "test_database.tmp"
+    db_path.write_text("name:pablo\n", encoding="utf-8")
+
+    with patch("src.database.tempfile.mkstemp", wraps=tempfile.mkstemp) as mkstemp:
+        with open_db(db_path) as db:
+            compact_db(db)
+
+    mkstemp.assert_called_once()
+    assert mkstemp.call_args.kwargs["dir"] == str(tmp_path)
+    
+def test_compact_raises_when_tmp_file_cannot_be_created(tmp_path):
+    """If the temporary file cannot be created, compaction raises CompactionError
     and the original database file is left unchanged.
     """
     content = "name:pablo\nname:gonzalo\nother:tombstoned\n"
     db_path = tmp_path / "test_database.tmp"
     db_path.write_text(content, encoding="utf-8")
 
-    fixed_bytes = b"\x00" * 8
-    colliding_tmp = tmp_path / f"{db_path.name}.{fixed_bytes.hex()}.tmp"
-    colliding_tmp.write_text("", encoding="utf-8")
-
-    attempts = []
-
-    def fake_urandom(n):
-        attempts.append(n)
-        return fixed_bytes
-
-    monkeypatch.setattr(os, "urandom", fake_urandom)
-
-    db = open_db(str(db_path))
-    try:
-        with pytest.raises(CompactionError) as exc_info:
-            compact_db(db)
-    finally:
-        close_db(db)
+    with patch("src.database.tempfile.mkstemp", side_effect=FileExistsError("no names left")):
+        with open_db(db_path) as db:
+            with pytest.raises(CompactionError) as exc_info:
+                compact_db(db)
 
     assert isinstance(exc_info.value, DatabaseError)
-    assert len(attempts) == 10
+    assert isinstance(exc_info.value.__cause__, FileExistsError)
     assert db_path.read_text(encoding="utf-8") == content
-    assert colliding_tmp.exists()
 
 
 def test_close_db_flushes_then_syncs_then_closes(monkeypatch):
