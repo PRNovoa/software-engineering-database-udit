@@ -1,107 +1,116 @@
 import os
+import tempfile
+from typing import IO, Self
 
 from src.exceptions import CompactionError
 
 TOMBSTONE_VALUE = "tombstoned"
 
-def open_db(db_path: str | os.PathLike[str] | int, mode="a+"):
-    """ Open the database file with the specified mode. """
-    return open(db_path, mode, encoding="utf-8")
+type Cache = dict[str, str]
 
-def create_cache(db) -> dict[str, str]:
-    """ Create a cache from the database file. """
-    cache = {}
-    db.seek(0)
-    for line in db:
-        k, v = line.rstrip("\n").split(":", 1)
-        cache[k] = v
-    return cache
+class Database:
+    """ Manage a database file and its cache. """
 
-def start_db(db_path: str | os.PathLike[str] | int) -> tuple:
-    """ Start the database by opening the file and creating a cache. Returns a tuple of (db, cache). """
-    db = open_db(db_path)
-    try:
-        compact_db(db)
-    finally:
-        db.close()
+    file: IO[str]
+    cache: Cache
 
-    db = open_db(db_path)
-    try:
-        cache = create_cache(db)
-    except BaseException: 
-        db.close()
-        raise
+    def __init__(self, db_path: str | os.PathLike[str]) -> None:
+        """ Start the database by opening the file, compacting it and creating a cache. """
+        self.file = self.open_db(db_path)
+        try:
+            self.compact_db()
+        finally:
+            self.file.close()
 
-    return db, cache
+        self.file = self.open_db(db_path)
+        try:
+            self.cache = self.create_cache()
+        except BaseException:
+            self.file.close()
+            raise
 
-def close_db(db) -> None:
-    """ Close the database file. """
-    if db.closed:
-        return
-    
-    try:
-        db_sync(db)
-    finally: 
-        db.close()
+    def __enter__(self) -> Self:
+        """ Return the database so it can be used in a with block. """
+        return self
 
-def compact_db(db) -> None:
-    """ Compact the database file by removing tombstoned entries. """
-    temp_cache = {}
-    temp_path: str = ""
-    temp_fd = None
+    def __exit__(self, exc_type, exc_value, traceback) -> None:
+        """ Close the database when leaving the with block, even if an exception was raised. """
+        self.close_db()
 
-    db.seek(0)
-    lines = db.readlines()
-    
-    if lines and not lines[-1].endswith("\n"):
-        lines.pop()
+    @staticmethod
+    def open_db(db_path: str | os.PathLike[str] | int, mode="a+") -> IO[str]:
+        """ Open the database file with the specified mode. """
+        return open(db_path, mode, encoding="utf-8")
 
-    if lines and not lines[-1].endswith("\n"):
-        lines.pop()
+    def create_cache(self) -> Cache:
+        """ Create a cache from the database file. """
+        cache: Cache = {}
+        self.file.seek(0)
+        for line in self.file:
+            k, v = line.rstrip("\n").split(":", 1)
+            cache[k] = v
+        return cache
 
-    for i in range(10):
-            attempt = f"{db.name}.{os.urandom(8).hex()}.tmp"
-            try:
-                temp_fd = os.open(
-                    attempt,
-                    os.O_CREAT | os.O_EXCL | os.O_WRONLY,
-                    0o600,
-                )
-                temp_path = attempt
-                break
+    def close_db(self) -> None:
+        """ Close the database file. """
+        if self.file.closed:
+            return
 
-            except FileExistsError:
-                pass
+        try:
+            self.db_sync(self.file)
+        finally:
+            self.file.close()
 
-    if temp_fd is None:
-        raise CompactionError("Failed to create a temporary file for compaction after 10 attempts.")
+    def compact_db(self) -> None:
+        """ Compact the database file by removing tombstoned entries. """
+        temp_cache = {}
+        temp_path: str = ""
+        temp_fd = None
 
-    try:
-        with open_db(temp_fd, "w") as db_temp:
-            temp_fd = None
+        self.file.seek(0)
+        lines = self.file.readlines()
 
-            for line in reversed(lines):
-                key, value = line.rstrip("\n").split(":", 1)
-                if key not in temp_cache:
+        if lines and not lines[-1].endswith("\n"):
+            lines.pop()
+
+        if lines and not lines[-1].endswith("\n"):
+            lines.pop()
+
+        try:
+            temp_fd, temp_path = tempfile.mkstemp(
+                prefix=f"{os.path.basename(self.file.name)}.",
+                suffix=".tmp",
+                dir=os.path.dirname(os.path.abspath(self.file.name)),
+            )
+        except FileExistsError as error:
+            raise CompactionError("Failed to create a temporary file for compaction.") from error
+
+        try:
+            with self.open_db(temp_fd, "w") as db_temp:
+                temp_fd = None
+
+                for line in lines:
+                    key, value = line.rstrip("\n").split(":", 1)
                     temp_cache[key] = value
 
-            for key, value in reversed(temp_cache.items()):
-                if value != TOMBSTONE_VALUE:
-                    db_temp.write(f"{key}:{value}\n")
+                for key, value in temp_cache.items():
+                    if value != TOMBSTONE_VALUE:
+                        db_temp.write(f"{key}:{value}\n")
 
-            db_sync(db_temp)
+                self.db_sync(db_temp)
 
-        db.close()
-        os.replace(temp_path, db.name)
+            self.file.close()
+            os.replace(temp_path, self.file.name)
 
-    finally:
-        if temp_fd is not None:
-            os.close(temp_fd)
+        finally:
+            if temp_fd is not None:
+                os.close(temp_fd)
 
-        if os.path.exists(temp_path):
-            os.unlink(temp_path)
+            if os.path.exists(temp_path):
+                os.unlink(temp_path)
 
-def db_sync(db) -> None:
-    """ Flush and sync the database file. """
-    db.flush()
-    os.fsync(db.fileno())
+    @staticmethod
+    def db_sync(db) -> None:
+        """ Flush and sync the database file. """
+        db.flush()
+        os.fsync(db.fileno())
