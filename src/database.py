@@ -8,6 +8,17 @@ TOMBSTONE_VALUE = "tombstoned"
 
 type Cache = dict[str, str]
 
+def load_entries(lines: list[str]) -> Cache:
+    """ Read the lines from first to last and keep the last value of each key. """
+    entries: Cache = {}
+    for line in lines:
+        key, value = line.rstrip("\n").split(":", 1)
+        if value == TOMBSTONE_VALUE:
+            entries.pop(key, None)
+        else:
+            entries[key] = value
+    return entries
+
 class Database:
     """ Manage a database file and its cache. """
 
@@ -44,12 +55,8 @@ class Database:
 
     def create_cache(self) -> Cache:
         """ Create a cache from the database file. """
-        cache: Cache = {}
         self.file.seek(0)
-        for line in self.file:
-            k, v = line.rstrip("\n").split(":", 1)
-            cache[k] = v
-        return cache
+        return load_entries(self.file.readlines())
 
     def close_db(self) -> None:
         """ Close the database file. """
@@ -63,15 +70,11 @@ class Database:
 
     def compact_db(self) -> None:
         """ Compact the database file by removing tombstoned entries. """
-        temp_cache = {}
         temp_path: str = ""
         temp_fd = None
 
         self.file.seek(0)
         lines = self.file.readlines()
-
-        if lines and not lines[-1].endswith("\n"):
-            lines.pop()
 
         if lines and not lines[-1].endswith("\n"):
             lines.pop()
@@ -89,13 +92,8 @@ class Database:
             with self.open_db(temp_fd, "w") as db_temp:
                 temp_fd = None
 
-                for line in lines:
-                    key, value = line.rstrip("\n").split(":", 1)
-                    temp_cache[key] = value
-
-                for key, value in temp_cache.items():
-                    if value != TOMBSTONE_VALUE:
-                        db_temp.write(f"{key}:{value}\n")
+                for key, value in load_entries(lines).items():
+                    db_temp.write(f"{key}:{value}\n")
 
                 self.db_sync(db_temp)
 
