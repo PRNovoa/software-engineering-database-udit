@@ -9,13 +9,21 @@ def open_db(db_path: str | os.PathLike[str] | int, mode="a+"):
     """ Open the database file with the specified mode. """
     return open(db_path, mode, encoding="utf-8")
 
+def load_entries(lines: list[str]) -> dict[str, str]:
+    """ Read the lines from first to last and keep the last value of each key. """
+    entries = {}
+    for line in lines:
+        key, value = line.rstrip("\n").split(":", 1)
+        if value == TOMBSTONE_VALUE:
+            entries.pop(key, None)
+        else:
+            entries[key] = value
+    return entries
+
 def create_cache(db) -> dict[str, str]:
     """ Create a cache from the database file. """
-    cache = {}
     db.seek(0)
-    for line in db:
-        k, v = line.rstrip("\n").split(":", 1)
-        cache[k] = v
+    cache = load_entries(db.readlines())
     return cache
 
 def start_db(db_path: str | os.PathLike[str] | int) -> tuple:
@@ -47,7 +55,6 @@ def close_db(db) -> None:
 
 def compact_db(db) -> None:
     """ Compact the database file by removing tombstoned entries. """
-    temp_cache = {}
     temp_path: str = ""
     temp_fd: int | None = None
 
@@ -57,26 +64,21 @@ def compact_db(db) -> None:
     if lines and not lines[-1].endswith("\n"):
         lines.pop()
 
-    if lines and not lines[-1].endswith("\n"):
-        lines.pop()
-
-    try: 
-        temp_fd, temp_path = tempfile.mkstemp(dir=os.path.dirname(db.name),prefix=f"{os.path.basename(db.name)}.", suffix=".tmp")
+    try:
+        temp_fd, temp_path = tempfile.mkstemp(
+            dir=os.path.dirname(db.name),
+            prefix=f"{os.path.basename(db.name)}.",
+            suffix=".tmp",
+        )
     except OSError as error:
         raise CompactionError(f"Failed to create a temporary file for compaction: {error}") from error
-    
+
     try:
         with open_db(temp_fd, "w") as db_temp:
             temp_fd = None
 
-            for line in reversed(lines):
-                key, value = line.rstrip("\n").split(":", 1)
-                if key not in temp_cache:
-                    temp_cache[key] = value
-
-            for key, value in reversed(temp_cache.items()):
-                if value != TOMBSTONE_VALUE:
-                    db_temp.write(f"{key}:{value}\n")
+            for key, value in load_entries(lines).items():
+                db_temp.write(f"{key}:{value}\n")
 
             db_sync(db_temp)
 
