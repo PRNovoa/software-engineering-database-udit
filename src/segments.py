@@ -9,24 +9,28 @@ def segment_name(number: int) -> str:
     """Return the file name of a single segment, e.g. segment-000001.log."""
     return f"segment-{number:06d}.log"
 
-def parse_segment_name(name: str) -> tuple[int, int] | None:
-    """Return the (first, last) numbers of a segment file name, or None if it isn't one."""
+def first_segment_number(name: str) -> int | None:
+    """Return the first number of a segment file name, or None if it isn't one."""
     match = SEGMENT_PATTERN.match(name)
     if match is None:
         return None
-    first = int(match.group(1))
-    last = int(match.group(2) or match.group(1))
-    return first, last
+    return int(match.group(1))
+
+def last_segment_number(name: str) -> int | None:
+    """Return the last number of a segment file name (the same as the first for a single segment), or None if it isn't one."""
+    match = SEGMENT_PATTERN.match(name)
+    if match is None:
+        return None
+    return int(match.group(2) or match.group(1))
 
 def list_segments(directory: str | os.PathLike[str]) -> list[str]:
     """Return the segment file names in the directory, sorted by number."""
-    found = []
+    numbers: dict[str, int] = {}
     for name in os.listdir(directory):
-        numbers = parse_segment_name(name)
-        if numbers is not None:
-            found.append((numbers, name))
-    found.sort()
-    return [name for _, name in found]
+        first = first_segment_number(name)
+        if first is not None:
+            numbers[name] = first
+    return sorted(numbers, key=lambda name: numbers[name])
 
 def truncate_incomplete_line(path: str | os.PathLike[str]) -> None:
     """Cut everything after the last newline, so a write cut by a crash is dropped."""
@@ -39,7 +43,7 @@ def truncate_incomplete_line(path: str | os.PathLike[str]) -> None:
             os.fsync(segment.fileno())
             
 class SegmentedLog:
-    """Append-only log split into segments. It behaves like a file, so entries.py works unchanged."""
+    """Append-only log split into segments. It behaves like a file, so it can be used as Database.file."""
     
     def __init__(self, directory: str | os.PathLike[str], max_size: int = DEFAULT_MAX_SIZE):
         self.directory = directory
@@ -50,9 +54,9 @@ class SegmentedLog:
         if not segments:
             self.number = 1
         else:
-            numbers = parse_segment_name(segments[-1])
-            assert numbers is not None  # list_segments() only returns valid names
-            first, last = numbers
+            first = first_segment_number(segments[-1])
+            last = last_segment_number(segments[-1])
+            assert first is not None and last is not None  # list_segments() only returns valid names
             if first != last:
                 self.number = last + 1
             else:

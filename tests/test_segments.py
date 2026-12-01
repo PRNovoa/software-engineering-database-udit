@@ -1,8 +1,7 @@
 import pytest
 
-from src.database import close_db
-from src.entries import create_entry
-from src.segments import SegmentedLog, list_segments, parse_segment_name, segment_name
+from src.database import Database
+from src.segments import SegmentedLog, first_segment_number, last_segment_number, list_segments, segment_name
 
 
 def read_segment(directory, number):
@@ -10,20 +9,23 @@ def read_segment(directory, number):
     return (directory / segment_name(number)).read_bytes()
 
 
-@pytest.mark.parametrize("name,expected", [
-    pytest.param("segment-000003.log", (3, 3), id="single segment"),
-    pytest.param("segment-000001-000004.log", (1, 4), id="merged segment"),
-    pytest.param("segment-000003.log.a1b2.tmp", None, id="temporary file"),
-    pytest.param("LOCK", None, id="other file"),
+@pytest.mark.parametrize("name,first,last", [
+    pytest.param("segment-000003.log", 3, 3, id="single segment"),
+    pytest.param("segment-000001-000004.log", 1, 4, id="merged segment"),
+    pytest.param("segment-000003.log.a1b2.tmp", None, None, id="temporary file"),
+    pytest.param("LOCK", None, None, id="other file"),
 ])
-def test_parse_segment_name(name, expected):
-    """parse_segment_name() returns the (first, last) numbers, or None for other files."""
-    assert parse_segment_name(name) == expected
+def test_segment_numbers(name, first, last):
+    """first/last_segment_number() read the numbers of a segment name, or None for other files."""
+    assert first_segment_number(name) == first
+    assert last_segment_number(name) == last
 
 
 def test_segment_name_round_trip():
     """A name built by segment_name() is read back with the same number."""
-    assert parse_segment_name(segment_name(7)) == (7, 7)
+    name = segment_name(7)
+    assert first_segment_number(name) == 7
+    assert last_segment_number(name) == 7
 
 
 def test_list_segments_sorts_by_number_and_ignores_other_files(tmp_path):
@@ -146,14 +148,13 @@ def test_merged_last_segment_is_not_written(tmp_path):
 
 
 
-def test_works_with_create_entry_and_close_db(tmp_path):
-    """SegmentedLog can be used as the db in create_entry() and close_db()."""
+def test_works_as_database_file(tmp_path):
+    """SegmentedLog provides what Database uses from its file: write, db_sync() and close."""
     log = SegmentedLog(tmp_path)
-    cache = {}
 
-    create_entry("name", "pablo", log, cache)
-    close_db(log)
+    log.write("name:pablo\n")
+    Database.db_sync(log)
+    log.close()
 
     assert log.closed
-    assert cache == {"name": "pablo"}
     assert read_segment(tmp_path, 1) == b"name:pablo\n"
