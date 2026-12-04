@@ -30,13 +30,13 @@ class Database:
 
     def __init__(self, db_path: str | os.PathLike[str]) -> None:
         """ Start the database by opening the file, compacting it and creating a cache. """
-        self.file = self.open_db(db_path)
+        self.file = self.open(db_path)
         try:
-            self.compact_db()
+            self.compact()
         finally:
             self.file.close()
 
-        self.file = self.open_db(db_path)
+        self.file = self.open(db_path)
         try:
             self.cache = self.create_cache()
         except BaseException:
@@ -49,10 +49,10 @@ class Database:
 
     def __exit__(self, exc_type, exc_value, traceback) -> None:
         """ Close the database when leaving the with block, even if an exception was raised. """
-        self.close_db()
+        self.close()
 
     @staticmethod
-    def open_db(db_path: str | os.PathLike[str] | int, mode="a+") -> IO[str]:
+    def open(db_path: str | os.PathLike[str] | int, mode="a+") -> IO[str]:
         """ Open the database file with the specified mode. """
         return open(db_path, mode, encoding="utf-8")
 
@@ -61,17 +61,17 @@ class Database:
         self.file.seek(0)
         return load_entries(self.file.readlines())
 
-    def close_db(self) -> None:
+    def close(self) -> None:
         """ Close the database file. """
         if self.file.closed:
             return
 
         try:
-            self.db_sync(self.file)
+            self.sync(self.file)
         finally:
             self.file.close()
 
-    def compact_db(self) -> None:
+    def compact(self) -> None:
         """ Compact the database file by removing tombstoned entries. """
         temp_path: str = ""
         temp_fd: int | None = None
@@ -92,13 +92,13 @@ class Database:
             raise CompactionError(f"Failed to create a temporary file for compaction: {error}") from error
 
         try:
-            with self.open_db(temp_fd, "w") as db_temp:
+            with self.open(temp_fd, "w") as db_temp:
                 temp_fd = None
 
                 for key, value in load_entries(lines).items():
                     db_temp.write(f"{key}:{value}\n")
 
-                self.db_sync(db_temp)
+                self.sync(db_temp)
 
             self.file.close()
             os.replace(temp_path, self.file.name)
@@ -111,7 +111,7 @@ class Database:
                 os.unlink(temp_path)
 
     @staticmethod
-    def db_sync(db) -> None:
+    def sync(db) -> None:
         """ Flush and sync the database file. """
         db.flush()
         os.fsync(db.fileno())
