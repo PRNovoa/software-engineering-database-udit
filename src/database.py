@@ -2,7 +2,7 @@ import os
 import tempfile
 from typing import IO, Self
 
-from src.exceptions import CompactionError
+from src.exceptions import CompactionError, DatabaseError
 
 TOMBSTONE_VALUE = "tombstoned"
 
@@ -12,7 +12,10 @@ def load_entries(lines: list[str]) -> Cache:
     """ Read the lines from first to last and keep the last value of each key. """
     entries: Cache = {}
     for line in lines:
-        key, value = line.rstrip("\n").split(":", 1)
+        parts = line.rstrip("\n").split(":", 1)
+        if len(parts) != 2 or not parts[0]:
+            raise DatabaseError(f"malformed line: {line!r}")
+        key, value = parts
         if value == TOMBSTONE_VALUE:
             entries.pop(key, None)
         else:
