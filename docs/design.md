@@ -12,7 +12,7 @@ key:value
 
 When the database starts we load the whole file into a Python dict, the cache. Reads come from the cache, writes go to both the file and the cache.
 
-The file and the cache belong to the same database, so they live together in a `Database` object (#87). Each instance manages its own file (`db.file`) and cache (`db.cache`). The entry functions receive that object, so we don't pass the file and the cache separately.
+The file and the cache belong to the same database, so they live together in a `Database` object (#87). Each instance manages its own file (`Database.file`) and cache (`Database.cache`). The entry functions receive that object, so we don't pass the file and the cache separately.
 
 ```mermaid
 flowchart LR
@@ -37,28 +37,28 @@ with Database("database.txt") as db:
     read_entry("name", db)  # "alice"
 ```
 
-| Method | What it does | Issue |
-|---|---|---|
-| `Database(path)` | Opens the file, cleans it, opens it again and loads the cache. It replaces `start_db()`, which gave back a `(db, cache)` tuple. | #31, #87, #92 |
-| `Database.open_db()` | The only function that opens a database file. It's also used for the temp file during compaction. | #1 |
-| `db.close_db()` | Saves pending writes to disk and closes the file. Calling it on an already closed database does nothing. | #38 |
+| Method             | What it does                                                                                             | Issue         |
+| ------------------ | -------------------------------------------------------------------------------------------------------- | ------------- |
+| `Database(path)`   | Opens the file, cleans it, opens it again and loads the cache.                                           | #31, #87, #92 |
+| `Database.open()`  | The only function that opens a database file. It's also used for the temp file during compaction.        | #1            |
+| `Database.close()` | Saves pending writes to disk and closes the file. Calling it on an already closed database does nothing. | #38           |
 
 > [!NOTE]
-> `open_db()` opens the file in `a+` mode, so if it doesn't exist it gets created instead of raising.
+> `Database.open()` opens the file in `a+` mode, so if it doesn't exist it gets created instead of raising.
 
 The class is typed with two helpers from Python's `typing` module (#87):
 
-| Type | Where | Why |
-|---|---|---|
-| `IO[str]` | `db.file` and the return of `open_db()` | It's the type of a file opened in text mode, so the type says the database file holds text, not bytes. |
-| `Self` | The return of `__enter__()` | `with Database(...) as db` gives back the same object, so `db` keeps the `Database` type. We don't have to write the class name inside its own body. |
+| Type      | Where                                               | Why                                                                                                                                                  |
+| --------- | --------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `IO[str]` | `Database.file` and the return of `Database.open()` | It's the type of a file opened in text mode, so the type says the database file holds text, not bytes.                                               |
+| `Self`    | The return of `__enter__()`                         | `with Database(...) as db` gives back the same object, so `db` keeps the `Database` type. We don't have to write the class name inside its own body. |
 
 > [!IMPORTANT]
-> Leaving the `with` block closes the file, even if an exception was raised inside it. The exception still reaches the caller. If the database is created without `with`, call `db.close_db()` when done.
+> Leaving the `with` block closes the file, even if an exception was raised inside it. The exception still reaches the caller. If the database is created without `with`, call `Database.close()` when done.
 
 ```mermaid
 flowchart LR
-    A["Database(path)"] --> B[open_db] --> C[compact_db] --> D[close] --> E[open_db] --> F[create_cache] --> G([Database])
+    A["Database(path)"] --> B[open] --> C[compact] --> D[close] --> E[open] --> F[create_cache] --> G([Database])
 ```
 
 ## Writing: we only append
@@ -66,17 +66,17 @@ flowchart LR
 > [!IMPORTANT]
 > We never edit or delete a line in the file, we always add new ones at the end (#8). That way, if the program crashes in the middle, the old data is still there.
 
-| Operation | What we add to the file |
-|---|---|
-| **Create** | `key:value` |
-| **Update** | The key again with the new value. The last line wins. |
+| Operation  | What we add to the file                                                                                                 |
+| ---------- | ----------------------------------------------------------------------------------------------------------------------- |
+| **Create** | `key:value`                                                                                                             |
+| **Update** | The key again with the new value. The last line wins.                                                                   |
 | **Delete** | `key:tombstoned`. That value is our tombstone and means the key was deleted (#3). The final value is still open in #51. |
 
 All three go through `create_entry()`. `update_entry()` and `delete_entry()` call it to write their line, so validation and syncing to disk happen in a single place (#86).
 
 ## Cleaning the file
 
-Since we only append, the file keeps growing with old values. `db.compact_db()` fixes that (#30):
+Since we only append, the file keeps growing with old values. `Database.compact()` fixes that (#30):
 
 1. Read the file from top to bottom. Each line overwrites the previous value of its key, so the last value wins (#142).
 2. Drop the keys whose last value is `tombstoned`.
@@ -112,12 +112,12 @@ Each record ends with a newline (`\n`). During compaction, an unfinished final r
 > [!IMPORTANT]
 > If "no" is a normal answer, return a value. If something went wrong, raise (#48).
 
-| Function | Returns |
-|---|---|
-| `entry_exists()` | `True` or `False`. |
-| `read_entry()` | The value, or `None` if the key doesn't exist. |
+| Function                            | Returns                                                                                                   |
+| ----------------------------------- | --------------------------------------------------------------------------------------------------------- |
+| `entry_exists()`                    | `True` or `False`.                                                                                        |
+| `read_entry()`                      | The value, or `None` if the key doesn't exist.                                                            |
 | `update_entry()` / `delete_entry()` | `True` if they worked and `False` if the key doesn't exist, without touching the file or the cache (#43). |
-| Write errors | Raise an exception. |
+| Write errors                        | Raise an exception.                                                                                       |
 
 ---
 

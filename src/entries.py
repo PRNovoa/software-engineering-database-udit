@@ -36,7 +36,7 @@ def create_entry(key: str, value: str, db: Database, allow_tombstone=False) -> N
     """ Create an entry in the database. """
     validate_entry(key, value, allow_tombstone)
     db.file.write(f"{key}:{value}\n")
-    db.db_sync(db.file)
+    db.sync(db.file)
     db.cache[key] = value
 
 
